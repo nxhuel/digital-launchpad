@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.app.core.config import BASE_DIR, settings
 from backend.app.core.database import engine, Base
-from backend.app.routers import auth, services, projects, messages, deliveries, payments, notifications, users, stats, cards, finances, card_catalog, form_questions, orders, portfolio, monthly_expenses, card_deploy
+from backend.app.routers import auth, services, projects, messages, deliveries, payments, notifications, users, stats, cards, finances, card_catalog, form_questions, orders, portfolio, monthly_expenses, card_deploy, backup
 
 # Ensure db directory exists (solo SQLite necesita un directorio local)
 if settings.DATABASE_URL.startswith("sqlite"):
@@ -47,6 +47,12 @@ app.add_middleware(
 # Create tables
 Base.metadata.create_all(bind=engine)
 
+# Columnas nuevas en bases existentes (en Vercel no corre entrypoint.sh)
+if engine.dialect.name == "postgresql":
+    from sqlalchemy import text as _sql_text
+    with engine.begin() as _conn:
+        _conn.execute(_sql_text("ALTER TABLE deployed_cards ADD COLUMN IF NOT EXISTS files_manifest JSON"))
+
 # Seed default card categories (idempotente)
 card_catalog.seed_default_categories()
 
@@ -78,6 +84,7 @@ app.include_router(monthly_expenses.router, prefix="/api")
 app.include_router(card_deploy.router, prefix="/api")
 app.include_router(card_deploy.my_router, prefix="/api")
 app.include_router(card_deploy.card_public_router, prefix="/api")
+app.include_router(backup.router, prefix="/api")
 # Rutas públicas de tarjetas desplegadas: van ANTES del fallback SPA para que
 # /tarjetas-digitales/<slug> sirva los archivos y no el index.html del panel.
 # La página del catálogo (/tarjetas-digitales exacto) sigue cayendo al SPA.

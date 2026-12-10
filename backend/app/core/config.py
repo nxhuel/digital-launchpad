@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     CLOUDINARY_CLOUD_NAME: str = ""
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
+    # "auto" = Cloudinary si está configurado (si no, disco local); "local" = siempre disco
+    STORAGE_BACKEND: str = "auto"
 
     @property
     def cors_origins_list(self) -> List[str]:

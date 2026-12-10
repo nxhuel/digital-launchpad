@@ -1,11 +1,11 @@
 """Helpers compartidos para subir archivos (attachments de mensajes, entregas, comprobantes y tarjetas)."""
 import io
 import os
-import uuid
 
 from fastapi import HTTPException, UploadFile, status
 
 from backend.app.core.config import settings
+from backend.app.core.storage import store_file
 from backend.app.models.models import Attachment
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".pdf", ".mp4", ".mp3", ".wav", ".ogg"}
@@ -84,14 +84,12 @@ def save_upload(file: UploadFile, uploaded_by: int) -> Attachment:
             content, detected = result
             stored_ext = ".webp"
 
-    stored_name = f"{uuid.uuid4().hex}{stored_ext}"
-    path = os.path.join(settings.UPLOAD_DIR, stored_name)
-    with open(path, "wb") as f:
-        f.write(content)
+    # Cloudinary si está configurado (producción/Vercel), si no disco local
+    url = store_file(content, stored_ext, detected)
     return Attachment(
-        filename=file.filename or stored_name,
+        filename=file.filename or f"archivo{stored_ext}",
         mime=detected,
         size=len(content),
-        url=f"/uploads/{stored_name}",
+        url=url,
         uploaded_by=uploaded_by,
     )

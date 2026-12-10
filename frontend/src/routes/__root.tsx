@@ -116,6 +116,7 @@ function RootComponent() {
     '/users',
     '/pagar',
     '/finanzas',
+    '/backup',
     '/tarjetas',
     '/formulario',
     '/portfolio',

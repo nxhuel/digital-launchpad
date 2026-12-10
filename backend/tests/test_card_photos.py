@@ -62,7 +62,9 @@ def test_upload_photo_ok(client, admin_token, deploy_dir, cloudinary_mock):
     assert body["payload"]["url"].startswith("https://res.cloudinary.com/")
     assert body["payload"]["public_id"] == "clik-tarjetas/boda/foto123"
     assert body["payload"]["nombre"] == "Ana"
-    assert cloudinary_mock["upload"][0]["kwargs"]["folder"] == "clik-tarjetas/boda"
+    # (con Cloudinary configurado, los archivos de la tarjeta también se suben ahí)
+    photo_uploads = [c for c in cloudinary_mock["upload"] if c["kwargs"].get("folder")]
+    assert photo_uploads[0]["kwargs"]["folder"] == "clik-tarjetas/boda"
 
     # Aparece en respuestas kind=foto
     rows = client.get(
@@ -76,7 +78,7 @@ def test_upload_photo_requires_image(client, admin_token, deploy_dir, cloudinary
     upload(client, admin_token, slug="boda")
     resp = _upload_photo(client, "boda", content=b"no es imagen", filename="x.txt")
     assert resp.status_code == 422
-    assert cloudinary_mock["upload"] == []
+    assert [c for c in cloudinary_mock["upload"] if c["kwargs"].get("folder")] == []
 
 
 def test_upload_photo_max_size(client, admin_token, deploy_dir, cloudinary_mock, monkeypatch):

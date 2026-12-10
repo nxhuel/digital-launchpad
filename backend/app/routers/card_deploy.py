@@ -27,13 +27,14 @@ import cloudinary.uploader
 import cloudinary.utils
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image
 from sqlalchemy.orm import Session
 
+from backend.app.core import card_storage
 from backend.app.core.config import BASE_DIR, settings
 from backend.app.core.database import get_db
 from backend.app.core.dependencies import get_current_user, require_admin
@@ -243,6 +244,54 @@ def _extract_to_slug(content: bytes, slug: str) -> None:
         raise
 
 
+def _store_card_files(content: bytes) -> Optional[dict]:
+    """Sube los archivos del ZIP a Cloudinary y devuelve el manifest.
+    Devuelve None si Cloudinary no está configurado (el llamador usa disco)."""
+    if not card_storage.enabled():
+        return None
+    infos = _validate_zip(content)
+    try:
+        return card_storage.upload_zip(content, infos)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("card_deploy").exception("Fallo subiendo tarjeta a Cloudinary")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"No se pudieron subir los archivos a Cloudinary: {e}",
+        )
+
+
+async def _read_zip_input(file: Optional[UploadFile], zip_public_id: Optional[str]) -> bytes:
+    """El ZIP llega como archivo (multipart) o ya subido a Cloudinary (ZIPs grandes)."""
+    if zip_public_id:
+        url = card_storage.inbox_zip_url(zip_public_id)
+        if not url:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="ZIP inválido")
+        try:
+            content = _download_bytes(url)
+        except Exception:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="No se pudo leer el ZIP desde Cloudinary")
+    elif file is not None:
+        content = await file.read()
+    else:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Falta el archivo .ZIP")
+    if len(content) > MAX_ZIP_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="El ZIP supera el máximo permitido (50 MB)",
+        )
+    return content
+
+
+def _zip_filename(file: Optional[UploadFile], filename: Optional[str]) -> str:
+    name = (file.filename if file is not None else None) or filename or ""
+    if not name.lower().endswith(".zip"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="El archivo debe ser un .ZIP",
+        )
+    return name
+
+
 def _dir_size(path: str) -> int:
     total = 0
     for root, _, files in os.walk(path):
@@ -257,7 +306,8 @@ def _dir_size(path: str) -> int:
 def _to_out(card: DeployedCard) -> DeployedCardOut:
     out = DeployedCardOut.model_validate(card)
     out.url = f"/tarjetas-digitales/{card.slug}"
-    out.size_bytes = _dir_size(os.path.join(DEPLOY_DIR, card.slug))
+    manifest = card.files_manifest if isinstance(card.files_manifest, dict) else None
+    out.size_bytes = int(manifest.get("size_bytes", 0)) if manifest else _dir_size(os.path.join(DEPLOY_DIR, card.slug))
     return out
 
 
@@ -311,25 +361,17 @@ def _get_or_404(db: Session, card_id: int) -> DeployedCard:
 # ─── ABM (admin) ─────────────────────────────────────────────────────────────
 @router.post("/upload", response_model=DeployedCardDetailOut, status_code=status.HTTP_201_CREATED)
 async def upload_card(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    zip_public_id: Optional[str] = Form(None),
+    filename: Optional[str] = Form(None),
     slug: Optional[str] = Form(None),
     title: Optional[str] = Form(None),
     features: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    filename = file.filename or ""
-    if not filename.lower().endswith(".zip"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="El archivo debe ser un .ZIP",
-        )
-    content = await file.read()
-    if len(content) > MAX_ZIP_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="El ZIP supera el máximo permitido (50 MB)",
-        )
+    filename = _zip_filename(file, filename)
+    content = await _read_zip_input(file, zip_public_id)
     # El slug principal sale del nombre del ZIP; se puede editar después.
     final_slug = _validate_slug_or_400(slug or suggest_slug(filename))
     if db.query(DeployedCard).filter(DeployedCard.slug == final_slug).first():
@@ -338,27 +380,44 @@ async def upload_card(
             detail=f"Ya existe una tarjeta desplegada con el slug '{final_slug}'",
         )
     _validate_zip(content)
-    _extract_to_slug(content, final_slug)
+    manifest = _store_card_files(content)
+    if manifest is None:
+        _extract_to_slug(content, final_slug)
 
     card = DeployedCard(
         slug=final_slug,
         title=(title or "").strip() or final_slug,
         source_filename=os.path.basename(filename),
         deployed_by=current_user.id,
+        files_manifest=manifest,
     )
     # Secciones tildadas en el checklist. Si no se envía el campo se asumen
     # todas (compatibilidad); una cadena vacía significa "ninguna".
     selected = list(CARD_FEATURES) if features is None else _clean_features(features.split(","))
     card.config = {"features": selected}
     db.add(card)
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        card_storage.delete_manifest(manifest)
+        raise
     db.refresh(card)
+    card_storage.delete_inbox_zip(zip_public_id)
     return _to_detail(card, db)
+
+
+@router.post("/zip-upload-params")
+def zip_upload_params(_: User = Depends(require_admin)):
+    """Parámetros firmados para que el panel suba ZIPs grandes directo a Cloudinary."""
+    return card_storage.signed_zip_upload_params()
 
 
 @router.post("/detect-features", response_model=FeatureDetectionOut)
 async def detect_features(
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    zip_public_id: Optional[str] = Form(None),
+    filename: Optional[str] = Form(None),
     _: User = Depends(require_admin),
 ):
     """Detecta las secciones que implementa un ZIP antes de publicarlo.
@@ -366,18 +425,8 @@ async def detect_features(
     Se usa desde el checklist del panel para tildar automáticamente las
     secciones. No modifica nada ni extrae archivos: solo lee el ZIP.
     """
-    filename = file.filename or ""
-    if not filename.lower().endswith(".zip"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="El archivo debe ser un .ZIP",
-        )
-    content = await file.read()
-    if len(content) > MAX_ZIP_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="El ZIP supera el máximo permitido (50 MB)",
-        )
+    _zip_filename(file, filename)
+    content = await _read_zip_input(file, zip_public_id)
     features, sources = _detect_features_from_zip(content)
     return FeatureDetectionOut(features=features, sources=sources)
 
@@ -418,9 +467,10 @@ def rename_card(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Ya existe una tarjeta desplegada con el slug '{new_slug}'",
         )
+    # En Cloudinary los archivos no dependen del slug: no hay nada que mover
     old_dir = os.path.join(DEPLOY_DIR, card.slug)
     new_dir = os.path.join(DEPLOY_DIR, new_slug)
-    if os.path.isdir(old_dir):
+    if not card.files_manifest and os.path.isdir(old_dir):
         os.rename(old_dir, new_dir)
     card.slug = new_slug
     db.commit()
@@ -431,26 +481,25 @@ def rename_card(
 @router.post("/{card_id}/redeploy", response_model=DeployedCardDetailOut)
 async def redeploy_card(
     card_id: int,
-    file: UploadFile = File(...),
+    file: Optional[UploadFile] = File(None),
+    zip_public_id: Optional[str] = Form(None),
+    filename: Optional[str] = Form(None),
     features: Optional[str] = Form(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
     card = _get_or_404(db, card_id)
-    filename = file.filename or ""
-    if not filename.lower().endswith(".zip"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="El archivo debe ser un .ZIP",
-        )
-    content = await file.read()
-    if len(content) > MAX_ZIP_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="El ZIP supera el máximo permitido (50 MB)",
-        )
+    filename = _zip_filename(file, filename)
+    content = await _read_zip_input(file, zip_public_id)
     _validate_zip(content)
-    _extract_to_slug(content, card.slug)
+    old_manifest = card.files_manifest
+    manifest = _store_card_files(content)
+    if manifest is None:
+        _extract_to_slug(content, card.slug)
+    else:
+        card.files_manifest = manifest
+        # Si la tarjeta estaba en disco, ya no hace falta
+        shutil.rmtree(os.path.join(DEPLOY_DIR, card.slug), ignore_errors=True)
     card.source_filename = os.path.basename(filename)
     # El panel manda las secciones detectadas en el ZIP nuevo. Si un cliente
     # de la API no manda `features`, se mantienen las que ya tenía la tarjeta.
@@ -459,6 +508,10 @@ async def redeploy_card(
         card.config = {**cfg, "features": _clean_features(features.split(","))}
     db.commit()
     db.refresh(card)
+    # Recién con la DB apuntando a la versión nueva se borra la vieja
+    if manifest is not None:
+        card_storage.delete_manifest(old_manifest)
+    card_storage.delete_inbox_zip(zip_public_id)
     return _to_detail(card, db)
 
 
@@ -478,6 +531,7 @@ def delete_card(
     for sub in fotos:
         _destroy_photo(sub)
     shutil.rmtree(os.path.join(DEPLOY_DIR, card.slug), ignore_errors=True)
+    card_storage.delete_manifest(card.files_manifest)
     db.delete(card)
     db.commit()
     return None
@@ -493,7 +547,27 @@ def serve_deployed_card_root(slug: str):
 
 
 @serve_router.get("/tarjetas-digitales/{slug}/{file_path:path}")
-def serve_deployed_card(slug: str, file_path: str = ""):
+def serve_deployed_card(slug: str, file_path: str = "", db: Session = Depends(get_db)):
+    card = db.query(DeployedCard).filter(DeployedCard.slug == slug).first() if SLUG_RE.match(slug) else None
+    manifest = card.files_manifest if card is not None and isinstance(card.files_manifest, dict) else None
+    if manifest:
+        found = card_storage.resolve(manifest, file_path)
+        if not found:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No encontrado")
+        path, url = found
+        if card_storage.should_redirect(path):
+            # Imágenes/audio/video: directo desde el CDN de Cloudinary
+            return RedirectResponse(url=url, status_code=302, headers={"Cache-Control": "public, max-age=300"})
+        try:
+            content = card_storage.fetch(url)
+        except Exception:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="No se pudo cargar la tarjeta")
+        # HTML/CSS/JS se sirven desde este dominio: las rutas relativas y las
+        # llamadas a /api/public/tarjetas/... siguen funcionando igual.
+        cache = "no-cache" if path.endswith((".html", ".htm")) else "public, max-age=300"
+        return Response(content=content, media_type=card_storage.media_type(path), headers={"Cache-Control": cache})
+
+    # Tarjetas viejas (archivos en disco)
     deploy_root = os.path.realpath(DEPLOY_DIR)
     base = os.path.realpath(os.path.join(DEPLOY_DIR, slug))
     # El slug debe quedar dentro de DEPLOY_DIR (anti traversal en el slug)

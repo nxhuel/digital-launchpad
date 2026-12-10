@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.database import get_db
 from backend.app.core.dependencies import get_current_user
 from backend.app.core.uploads import save_upload
+from backend.app.core.storage import is_own_file_url
 from backend.app.models.models import (
     Attachment,
     AttachmentOwnerType,
@@ -88,7 +89,7 @@ def create_project_from_order(
     # Validación: las imágenes deben ser subidas por el propio sistema
     for ex in body.exchanges:
         for img in ex.images:
-            if not img.url.startswith("/uploads/"):
+            if not is_own_file_url(img.url):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="URL de imagen inválida",

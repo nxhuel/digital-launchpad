@@ -32,6 +32,7 @@ MIGRATIONS = [
     ("deployed_cards", "client_id", "INTEGER"),
     ("deployed_cards", "config", "JSON"),
     ("deployed_cards", "submissions_open", "BOOLEAN NOT NULL DEFAULT TRUE"),
+    ("deployed_cards", "files_manifest", "JSON"),
 ]
 # Portfolio items se crea via create_all; si falta la tabla, la crea automáticamente.
 with engine.begin() as conn:

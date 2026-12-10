@@ -399,6 +399,9 @@ class DeployedCard(Base):
     config = Column(JSON, default=dict, nullable=False)
     # Si es False, el endpoint público de respuestas rechaza envíos
     submissions_open = Column(Boolean, default=True, nullable=False)
+    # Archivos en Cloudinary: {"prefix", "files": {ruta: {url, size}}, "size_bytes"}.
+    # None = tarjeta vieja cuyos archivos están en disco (DEPLOY_DIR/<slug>).
+    files_manifest = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
 

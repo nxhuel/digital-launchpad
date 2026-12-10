@@ -57,6 +57,35 @@ function slugifyClient(text: string): string {
 
 const SLUG_RE = /^[a-z0-9-]{1,100}$/
 const MAX_ZIP_BYTES = 50 * 1024 * 1024
+// Por encima de esto el ZIP se sube directo a Cloudinary (Vercel no acepta
+// requests de más de ~4.5 MB) y al backend solo le llega su public_id.
+const DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024
+
+interface ZipUploadParams {
+  enabled: boolean
+  upload_url?: string
+  api_key?: string
+  timestamp?: number
+  folder?: string
+  signature?: string
+}
+
+async function uploadZipToCloudinary(f: File): Promise<string | null> {
+  const params = await apiFetch<ZipUploadParams>('/admin/deployed-cards/zip-upload-params', { method: 'POST' })
+  if (!params.enabled || !params.upload_url) return null
+  const form = new FormData()
+  form.append('file', f)
+  form.append('api_key', params.api_key!)
+  form.append('timestamp', String(params.timestamp))
+  form.append('folder', params.folder!)
+  form.append('signature', params.signature!)
+  const res = await fetch(params.upload_url, { method: 'POST', body: form })
+  const data = await res.json().catch(() => null)
+  if (!res.ok || !data?.public_id) {
+    throw new Error(data?.error?.message || 'No se pudo subir el ZIP a Cloudinary')
+  }
+  return data.public_id as string
+}
 
 interface FeatureDetection {
   features: string[]
@@ -431,6 +460,26 @@ function DeployZipModal({
   const [result, setResult] = useState<DeployedCardItem | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const detectionSeq = useRef(0)
+  // ZIP grande ya subido a Cloudinary (se reutiliza entre detectar y publicar)
+  const inboxRef = useRef<{ file: File; publicId: string } | null>(null)
+
+  const zipForm = async (f: File): Promise<FormData> => {
+    const form = new FormData()
+    if (f.size > DIRECT_UPLOAD_BYTES) {
+      let publicId = inboxRef.current?.file === f ? inboxRef.current.publicId : null
+      if (!publicId) {
+        publicId = await uploadZipToCloudinary(f)
+        if (publicId) inboxRef.current = { file: f, publicId }
+      }
+      if (publicId) {
+        form.append('zip_public_id', publicId)
+        form.append('filename', f.name)
+        return form
+      }
+    }
+    form.append('file', f)
+    return form
+  }
 
   const toggleFeature = (key: CardFeatureKey) =>
     setFeatures(prev =>
@@ -466,8 +515,7 @@ function DeployZipModal({
     const seq = ++detectionSeq.current
     setDetecting(true)
     try {
-      const form = new FormData()
-      form.append('file', f)
+      const form = await zipForm(f)
       const detection = await apiUploadForm<FeatureDetection>(
         '/admin/deployed-cards/detect-features',
         form
@@ -496,8 +544,7 @@ function DeployZipModal({
     }
     setSaving(true)
     try {
-      const form = new FormData()
-      form.append('file', file)
+      const form = await zipForm(file)
       // Lista (posiblemente vacía) de secciones tildadas en el checklist.
       // En una actualización reemplaza las secciones guardadas.
       form.append('features', features.join(','))

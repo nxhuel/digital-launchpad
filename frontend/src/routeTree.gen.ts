@@ -29,6 +29,7 @@ import { Route as panelMiTarjetaRouteImport } from './routes/(panel)/mi-tarjeta'
 import { Route as panelFormularioRouteImport } from './routes/(panel)/formulario'
 import { Route as panelFinanzasRouteImport } from './routes/(panel)/finanzas'
 import { Route as panelDashboardRouteImport } from './routes/(panel)/dashboard'
+import { Route as panelBackupRouteImport } from './routes/(panel)/backup'
 import { Route as panelProjectsNewRouteImport } from './routes/(panel)/projects.new'
 import { Route as panelProjectsProjectIdRouteImport } from './routes/(panel)/projects.$projectId'
 
@@ -131,6 +132,11 @@ const panelDashboardRoute = panelDashboardRouteImport.update({
   path: '/dashboard',
   getParentRoute: () => panelRouteRoute,
 } as any)
+const panelBackupRoute = panelBackupRouteImport.update({
+  id: '/backup',
+  path: '/backup',
+  getParentRoute: () => panelRouteRoute,
+} as any)
 const panelProjectsNewRoute = panelProjectsNewRouteImport.update({
   id: '/new',
   path: '/new',
@@ -152,6 +158,7 @@ export interface FileRoutesByFullPath {
   '/soluciones-web': typeof SolucionesWebRoute
   '/tarjetas-digitales': typeof TarjetasDigitalesRoute
   '/terminos': typeof TerminosRoute
+  '/backup': typeof panelBackupRoute
   '/dashboard': typeof panelDashboardRoute
   '/finanzas': typeof panelFinanzasRoute
   '/formulario': typeof panelFormularioRoute
@@ -175,6 +182,7 @@ export interface FileRoutesByTo {
   '/soluciones-web': typeof SolucionesWebRoute
   '/tarjetas-digitales': typeof TarjetasDigitalesRoute
   '/terminos': typeof TerminosRoute
+  '/backup': typeof panelBackupRoute
   '/dashboard': typeof panelDashboardRoute
   '/finanzas': typeof panelFinanzasRoute
   '/formulario': typeof panelFormularioRoute
@@ -200,6 +208,7 @@ export interface FileRoutesById {
   '/soluciones-web': typeof SolucionesWebRoute
   '/tarjetas-digitales': typeof TarjetasDigitalesRoute
   '/terminos': typeof TerminosRoute
+  '/(panel)/backup': typeof panelBackupRoute
   '/(panel)/dashboard': typeof panelDashboardRoute
   '/(panel)/finanzas': typeof panelFinanzasRoute
   '/(panel)/formulario': typeof panelFormularioRoute
@@ -225,6 +234,7 @@ export interface FileRouteTypes {
     | '/soluciones-web'
     | '/tarjetas-digitales'
     | '/terminos'
+    | '/backup'
     | '/dashboard'
     | '/finanzas'
     | '/formulario'
@@ -248,6 +258,7 @@ export interface FileRouteTypes {
     | '/soluciones-web'
     | '/tarjetas-digitales'
     | '/terminos'
+    | '/backup'
     | '/dashboard'
     | '/finanzas'
     | '/formulario'
@@ -272,6 +283,7 @@ export interface FileRouteTypes {
     | '/soluciones-web'
     | '/tarjetas-digitales'
     | '/terminos'
+    | '/(panel)/backup'
     | '/(panel)/dashboard'
     | '/(panel)/finanzas'
     | '/(panel)/formulario'
@@ -441,6 +453,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof panelDashboardRouteImport
       parentRoute: typeof panelRouteRoute
     }
+    '/(panel)/backup': {
+      id: '/(panel)/backup'
+      path: '/backup'
+      fullPath: '/backup'
+      preLoaderRoute: typeof panelBackupRouteImport
+      parentRoute: typeof panelRouteRoute
+    }
     '/(panel)/projects/new': {
       id: '/(panel)/projects/new'
       path: '/new'
@@ -473,6 +492,7 @@ const panelProjectsRouteWithChildren = panelProjectsRoute._addFileChildren(
 )
 
 interface panelRouteRouteChildren {
+  panelBackupRoute: typeof panelBackupRoute
   panelDashboardRoute: typeof panelDashboardRoute
   panelFinanzasRoute: typeof panelFinanzasRoute
   panelFormularioRoute: typeof panelFormularioRoute
@@ -486,6 +506,7 @@ interface panelRouteRouteChildren {
 }
 
 const panelRouteRouteChildren: panelRouteRouteChildren = {
+  panelBackupRoute: panelBackupRoute,
   panelDashboardRoute: panelDashboardRoute,
   panelFinanzasRoute: panelFinanzasRoute,
   panelFormularioRoute: panelFormularioRoute,
